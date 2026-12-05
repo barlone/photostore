@@ -1,0 +1,60 @@
+# Служба systemd для photostore (REST API хранилища фотографий).
+#
+# Раскладка на сервере:
+#   /opt/photostore/api-server       бинарник (собирает 3_build-app.sh)
+#   /etc/photostore/config.ini       конфиг (api_token и пароль БД: владелец root:photostore, права 0640)
+#   /var/lib/photostore/store        картинки; в config.ini: [store] dir = /var/lib/photostore/store
+#
+# Установка и обновление: sudo ./deploy/install.sh (он читает пути отсюда: ExecStart=, User=, StateDirectory=).
+# Управление: start.sh, stop.sh, status.sh. Подробнее - README.md, раздел "Развёртывание".
+
+[Unit]
+Description=photostore - REST API хранилища фотографий
+After=network-online.target
+Wants=network-online.target
+# Без БД сервер при старте завершается с ошибкой; пробуем снова без ограничения числа попыток
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=photostore
+Group=photostore
+ExecStart=/opt/photostore/api-server -config /etc/photostore/config.ini
+Restart=on-failure
+RestartSec=5
+
+# SIGTERM сервер обрабатывает сам: дожидается текущих запросов (до 30 с) и выходит с кодом 0
+KillSignal=SIGTERM
+TimeoutStopSec=40
+
+# /var/lib/photostore создаёт и отдаёт пользователю службы сам systemd, он же остаётся
+# единственным местом, куда службе разрешена запись
+StateDirectory=photostore
+StateDirectoryMode=0750
+UMask=0027
+LimitNOFILE=65536
+
+# Ограничения: сервису нужны только сеть и своя папка с данными
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
