@@ -31,7 +31,7 @@ if [ "$active" = "active" ]; then
     esac
 fi
 echo "Перезапусков: $(prop NRestarts)"
-echo "Адрес API:    $(base_url)"
+echo "Адрес API:    $(base_url) ($(url_source))"
 
 code=3
 if [ "$active" = "active" ]; then

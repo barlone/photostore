@@ -13,7 +13,7 @@ else
     ctl start "$SERVICE"
 fi
 
-echo "Жду ответа $(base_url)/health (до ${WAIT:-30} с)..."
+echo "Жду ответа $(base_url)/health (до ${WAIT:-30} с; адрес $(url_source))..."
 if wait_health "${WAIT:-30}"; then
     echo "Готово: служба работает, /health -> $(health)"
     exit 0
