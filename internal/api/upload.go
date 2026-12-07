@@ -34,11 +34,11 @@ func clientErr(status int, format string, args ...any) error {
 	return &httpError{status, fmt.Sprintf(format, args...)}
 }
 
-// multipartOverhead - запас на заголовки частей и границы сверх лимитов файла и meta.
+// multipartOverhead - запас на заголовки частей и границы сверх лимитов файла и facesearch.
 const multipartOverhead = 64 * 1024
 
 func (s *Server) addPhoto(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, s.opt.MaxUploadBytes+s.opt.MaxMetaBytes+multipartOverhead)
+	r.Body = http.MaxBytesReader(w, r.Body, s.opt.MaxUploadBytes+s.opt.MaxFaceSearchBytes+multipartOverhead)
 	up, err := s.readUpload(r)
 	if err != nil {
 		var he *httpError
@@ -70,15 +70,15 @@ func (s *Server) addPhoto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec := &metastore.Record{
-		ID:        id,
-		File:      filestore.Rel(id),
-		MetaInfo:  up.meta,
-		Group:     up.group,
-		SHA256:    shaHex,
-		SizeBytes: int64(len(up.data)),
-		Width:     up.width,
-		Height:    up.height,
-		CreatedAt: time.Now().UTC().Truncate(time.Microsecond), // точность timestamptz
+		ID:         id,
+		File:       filestore.Rel(id),
+		FaceSearch: up.facesearch,
+		Group:      up.group,
+		SHA256:     shaHex,
+		SizeBytes:  int64(len(up.data)),
+		Width:      up.width,
+		Height:     up.height,
+		CreatedAt:  time.Now().UTC().Truncate(time.Microsecond), // точность timestamptz
 	}
 	// Картинка пишется раньше метаданных: фото существует, только когда есть запись в БД.
 	if err := s.files.Put(id, up.data); err != nil {
@@ -99,7 +99,7 @@ func (s *Server) addPhoto(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, metastore.ErrInvalidMeta) {
-			writeError(w, http.StatusUnprocessableEntity, "meta: "+err.Error())
+			writeError(w, http.StatusUnprocessableEntity, "facesearch: "+err.Error())
 			return
 		}
 		if errors.Is(err, metastore.ErrGroupNotFound) {
@@ -163,7 +163,7 @@ func writeDuplicate(w http.ResponseWriter, sha string, existing metastore.PhotoR
 type upload struct {
 	data          []byte
 	width, height int
-	meta          json.RawMessage // нормализованный JSON клиента; nil - meta не передан
+	facesearch    json.RawMessage // нормализованный JSON клиента; nil - facesearch не передан
 	group         int64           // 0 - поле не передано: сервер выдаст новую группу
 }
 
@@ -177,7 +177,7 @@ func (s *Server) readUpload(r *http.Request) (*upload, error) {
 		up        upload
 		haveFile  bool
 		haveGroup bool
-		rawMeta   []byte
+		rawFace   []byte
 	)
 	for {
 		part, err := mr.NextPart()
@@ -196,13 +196,16 @@ func (s *Server) readUpload(r *http.Request) (*upload, error) {
 			if up.data, err = readLimited(part, s.opt.MaxUploadBytes, "файл больше %s", mb(s.opt.MaxUploadBytes)); err != nil {
 				return nil, err
 			}
-		case "meta":
-			if rawMeta != nil {
-				return nil, clientErr(http.StatusUnprocessableEntity, "поле meta передано больше одного раза")
+		case "facesearch":
+			if rawFace != nil {
+				return nil, clientErr(http.StatusUnprocessableEntity, "поле facesearch передано больше одного раза")
 			}
-			if rawMeta, err = readLimited(part, s.opt.MaxMetaBytes, "meta больше %d КБ", s.opt.MaxMetaBytes/1024); err != nil {
+			if rawFace, err = readLimited(part, s.opt.MaxFaceSearchBytes, "facesearch больше %d КБ", s.opt.MaxFaceSearchBytes/1024); err != nil {
 				return nil, err
 			}
+		case "meta":
+			// поле переименовано: молча пропустить его - значит потерять данные старого клиента
+			return nil, clientErr(http.StatusUnprocessableEntity, "поле meta больше не принимается: JSON поиска по лицу передаётся в поле facesearch")
 		case "group":
 			if haveGroup {
 				return nil, clientErr(http.StatusUnprocessableEntity, "поле group передано больше одного раза")
@@ -227,7 +230,7 @@ func (s *Server) readUpload(r *http.Request) (*upload, error) {
 	if !haveFile {
 		return nil, clientErr(http.StatusUnprocessableEntity, "нужен файл в поле file")
 	}
-	if up.meta, err = parseMeta(rawMeta); err != nil {
+	if up.facesearch, err = parseFaceSearch(rawFace); err != nil {
 		return nil, err
 	}
 	if up.width, up.height, err = s.checkJPEG(up.data); err != nil {
@@ -278,16 +281,16 @@ func (s *Server) checkJPEG(data []byte) (width, height int, err error) {
 	return cfg.Width, cfg.Height, nil
 }
 
-// parseMeta проверяет необязательное поле meta и возвращает его в нормализованном виде (перекодированный
-// JSON, а не сырые байты клиента). Пустое или отсутствующее поле - nil: в колонке metainfo будет NULL.
-// Иначе meta должен быть JSON-объектом, пригодным для jsonb: одиночные суррогаты и битый UTF-8 при разборе
+// parseFaceSearch проверяет необязательное поле facesearch и возвращает его в нормализованном виде (перекодированный
+// JSON, а не сырые байты клиента). Пустое или отсутствующее поле - nil: в колонке facesearch будет NULL.
+// Иначе facesearch должен быть JSON-объектом, пригодным для jsonb: одиночные суррогаты и битый UTF-8 при разборе
 // заменяются, \u0000 отвергается (jsonb его не хранит). Числа остаются json.Number, поэтому большие
 // значения не теряются при обратной записи.
-func parseMeta(raw []byte) (json.RawMessage, error) {
+func parseFaceSearch(raw []byte) (json.RawMessage, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, nil
 	}
-	invalid := clientErr(http.StatusUnprocessableEntity, "meta должен быть корректным JSON")
+	invalid := clientErr(http.StatusUnprocessableEntity, "facesearch должен быть корректным JSON")
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var v any
@@ -299,10 +302,10 @@ func parseMeta(raw []byte) (json.RawMessage, error) {
 	}
 	obj, ok := v.(map[string]any)
 	if !ok {
-		return nil, clientErr(http.StatusUnprocessableEntity, "meta должен быть JSON-объектом")
+		return nil, clientErr(http.StatusUnprocessableEntity, "facesearch должен быть JSON-объектом")
 	}
 	if hasNUL(v) {
-		return nil, clientErr(http.StatusUnprocessableEntity, `meta не может содержать символ \u0000`)
+		return nil, clientErr(http.StatusUnprocessableEntity, `facesearch не может содержать символ \u0000`)
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

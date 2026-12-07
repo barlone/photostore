@@ -2,15 +2,15 @@
 //
 // Методы (кроме /health нужен заголовок "Authorization: Bearer <api_token>"):
 //
-//	POST /photos            multipart: file=<JPEG>, meta=<JSON-объект, необязательно>, group=<номер, необязательно>
+//	POST /photos            multipart: file=<JPEG>, facesearch=<JSON-объект, необязательно>, group=<номер, необязательно>
 //	                        -> 201 {id, group, ...}; без group фото получает новую группу, а её номер из ответа
 //	                        передают с остальными фото той же группы;
 //	                        файл с уже известным sha256 не сохраняется -> 409 {detail, id, group, sha256}
 //	                        с id и группой самого раннего такого фото (и Location на него)
 //	GET  /photos/{id}       картинка (поддерживаются Range, If-None-Match, If-Modified-Since)
 //	GET  /groups/{n}        {group, count, photos: [...]} - метаданные всех фото группы в порядке загрузки;
-//	                        поля metainfo и sha256 - только при ?metainfo=yes и ?sha256=yes
-//	GET  /photos/{id}/meta  колонки таблицы photos; "metainfo" - переданный meta (null, если его не передавали)
+//	                        поля facesearch и sha256 - только при ?facesearch=yes и ?sha256=yes
+//	GET  /photos/{id}/meta  колонки таблицы photos; "facesearch" - переданный facesearch (null, если его не передавали)
 //	GET  /duplicates        {count, duplicates: [{sha256, keep: {id, group}, drop: [{id, group}, ...]}]} -
 //	                        дубли, попавшие в таблицу в обход API (удаляет их photostore -dedupe -apply)
 //	GET  /health            проверка живости и доступности БД
@@ -40,11 +40,11 @@ import (
 )
 
 type Options struct {
-	APIToken        string
-	MaxUploadBytes  int64
-	MaxMetaBytes    int64
-	MaxImagePixels  int64
-	MaxParallelJPEG int // 0 - по числу ядер
+	APIToken           string
+	MaxUploadBytes     int64
+	MaxFaceSearchBytes int64
+	MaxImagePixels     int64
+	MaxParallelJPEG    int // 0 - по числу ядер
 }
 
 type Server struct {
@@ -121,22 +121,22 @@ type recordJSON struct {
 	Height    int    `json:"height"`
 	CreatedAt string `json:"created_at"`
 	// всегда задан (nil заменяется на null)
-	MetaInfo json.RawMessage `json:"metainfo"`
+	FaceSearch json.RawMessage `json:"facesearch"`
 }
 
 // groupPhotoJSON - фото в выдаче группы: без file и group (она на верхнем уровне);
-// sha256 и metainfo - только если их просили (?sha256=yes, ?metainfo=yes).
+// sha256 и facesearch - только если их просили (?sha256=yes, ?facesearch=yes).
 type groupPhotoJSON struct {
-	ID        string          `json:"id"`
-	SizeBytes int64           `json:"size_bytes"`
-	Width     int             `json:"width"`
-	Height    int             `json:"height"`
-	CreatedAt string          `json:"created_at"`
-	SHA256    string          `json:"sha256,omitempty"`
-	MetaInfo  json.RawMessage `json:"metainfo,omitempty"`
+	ID         string          `json:"id"`
+	SizeBytes  int64           `json:"size_bytes"`
+	Width      int             `json:"width"`
+	Height     int             `json:"height"`
+	CreatedAt  string          `json:"created_at"`
+	SHA256     string          `json:"sha256,omitempty"`
+	FaceSearch json.RawMessage `json:"facesearch,omitempty"`
 }
 
-func newGroupPhotoJSON(rec *metastore.Record, withSHA, withMeta bool) groupPhotoJSON {
+func newGroupPhotoJSON(rec *metastore.Record, withSHA, withFace bool) groupPhotoJSON {
 	r := newRecordJSON(rec)
 	out := groupPhotoJSON{
 		ID: r.ID, SizeBytes: r.SizeBytes, Width: r.Width, Height: r.Height, CreatedAt: r.CreatedAt,
@@ -144,8 +144,8 @@ func newGroupPhotoJSON(rec *metastore.Record, withSHA, withMeta bool) groupPhoto
 	if withSHA {
 		out.SHA256 = r.SHA256
 	}
-	if withMeta {
-		out.MetaInfo = r.MetaInfo
+	if withFace {
+		out.FaceSearch = r.FaceSearch
 	}
 	return out
 }
@@ -170,10 +170,10 @@ func newRecordJSON(rec *metastore.Record) recordJSON {
 	out := recordJSON{
 		ID: rec.ID.String(), File: rec.File, Group: rec.Group,
 		SHA256: rec.SHA256, SizeBytes: rec.SizeBytes, Width: rec.Width, Height: rec.Height,
-		CreatedAt: formatTime(rec.CreatedAt), MetaInfo: rec.MetaInfo,
+		CreatedAt: formatTime(rec.CreatedAt), FaceSearch: rec.FaceSearch,
 	}
-	if out.MetaInfo == nil {
-		out.MetaInfo = json.RawMessage("null") // meta не передавали: в колонке metainfo NULL
+	if out.FaceSearch == nil {
+		out.FaceSearch = json.RawMessage("null") // facesearch не передавали: в колонке NULL
 	}
 	return out
 }
@@ -193,7 +193,7 @@ type groupJSON struct {
 }
 
 // getGroup отдаёт метаданные всех фото группы в порядке загрузки (uuid7 растёт со временем).
-// metainfo (JSON клиента - он может быть большим) включается только при ?metainfo=yes,
+// facesearch (JSON клиента - он может быть большим) включается только при ?facesearch=yes,
 // sha256 - только при ?sha256=yes.
 // Картинки по-прежнему забираются по id через GET /photos/{id}.
 func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
@@ -202,7 +202,7 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, "group должен быть целым числом больше нуля")
 		return
 	}
-	withMeta, ok := yesNoParam(w, r, "metainfo")
+	withFace, ok := yesNoParam(w, r, "facesearch")
 	if !ok {
 		return
 	}
@@ -221,7 +221,7 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	out := groupJSON{Group: group, Count: len(recs), Photos: make([]groupPhotoJSON, len(recs))}
 	for i := range recs {
-		out.Photos[i] = newGroupPhotoJSON(&recs[i], withSHA, withMeta)
+		out.Photos[i] = newGroupPhotoJSON(&recs[i], withSHA, withFace)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

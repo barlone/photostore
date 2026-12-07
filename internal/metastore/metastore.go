@@ -65,8 +65,8 @@ type Duplicate struct {
 type Record struct {
 	ID   uuid.UUID
 	File string // путь к картинке относительно корня хранилища, разделитель "/"
-	// MetaInfo - JSON клиента (объект) в нормализованном виде; nil - meta не передавали (в БД NULL).
-	MetaInfo json.RawMessage
+	// FaceSearch - JSON клиента (объект) в нормализованном виде; nil - facesearch не передавали (в БД NULL).
+	FaceSearch json.RawMessage
 	// Group объединяет фото одной группы (альбом, папка, серия). При Insert 0 - выдать новую группу, иначе добавить в существующую;
 	// после Insert содержит итоговое значение.
 	Group int64

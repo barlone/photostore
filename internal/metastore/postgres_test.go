@@ -39,8 +39,8 @@ func TestPostgres(t *testing.T) {
 	id, _ := uuid.NewV7()
 	rec := &Record{
 		ID: id, File: "2026/10/" + id.String() + ".jpg",
-		MetaInfo: json.RawMessage(`{"n":12345678901234567890,"ФИО":"Егоров"}`),
-		SHA256:   randomSHA(), SizeBytes: 10, Width: 3, Height: 4,
+		FaceSearch: json.RawMessage(`{"n":12345678901234567890,"ФИО":"Егоров"}`),
+		SHA256:     randomSHA(), SizeBytes: 10, Width: 3, Height: 4,
 		CreatedAt: time.Now().UTC().Truncate(time.Microsecond),
 	}
 	ids := []uuid.UUID{id} // всё, что тест вставил, удаляется в конце
@@ -82,7 +82,7 @@ func TestPostgres(t *testing.T) {
 	// ListGroup: вся группа в порядке id, другие группы не примешиваются, у несуществующей список пуст
 	list, err := db.ListGroup(ctx, rec.Group)
 	if err != nil || len(list) != 2 || list[0].ID != id || list[1].ID != same ||
-		list[0].Group != rec.Group || list[0].File != rec.File || string(list[1].MetaInfo) == "" {
+		list[0].Group != rec.Group || list[0].File != rec.File || string(list[1].FaceSearch) == "" {
 		t.Fatalf("ListGroup(%d): %v, %+v", rec.Group, err, list)
 	}
 	if list, err = db.ListGroup(ctx, r3.Group); err != nil || len(list) != 1 || list[0].ID != other {
@@ -111,8 +111,8 @@ func TestPostgres(t *testing.T) {
 		N   json.Number `json:"n"`
 		FIO string      `json:"ФИО"`
 	}
-	if err := json.Unmarshal(got.MetaInfo, &meta); err != nil || meta.N != "12345678901234567890" || meta.FIO != "Егоров" {
-		t.Fatalf("metainfo искажена: %s (%v)", got.MetaInfo, err)
+	if err := json.Unmarshal(got.FaceSearch, &meta); err != nil || meta.N != "12345678901234567890" || meta.FIO != "Егоров" {
+		t.Fatalf("facesearch искажена: %s (%v)", got.FaceSearch, err)
 	}
 
 	// тот же файл ещё раз - дубль (раньше, чем сработал бы первичный ключ)
@@ -130,7 +130,7 @@ func TestPostgres(t *testing.T) {
 	bad.ID = id2
 	bad.File = "2026/10/" + id2.String() + ".jpg" // иначе сработает unique(file), а не проверка jsonb
 	bad.SHA256 = randomSHA()                      // иначе сработает проверка дубля
-	bad.MetaInfo = json.RawMessage(`{"a":"x\u0000y"}`)
+	bad.FaceSearch = json.RawMessage(`{"a":"x\u0000y"}`)
 	if err := db.Insert(ctx, &bad); !errors.Is(err, ErrInvalidMeta) {
 		t.Fatalf("\\u0000 в jsonb: ожидалась ErrInvalidMeta, получено %v", err)
 	}
@@ -139,30 +139,30 @@ func TestPostgres(t *testing.T) {
 		t.Fatalf("ожидалась ErrNotFound, получено %v", err)
 	}
 
-	// фото без meta: в колонке NULL, при чтении MetaInfo == nil (и в Get, и в ListGroup)
+	// фото без meta: в колонке NULL, при чтении FaceSearch == nil (и в Get, и в ListGroup)
 	noMeta := newRec(randomSHA(), 0)
-	noMeta.MetaInfo = nil
+	noMeta.FaceSearch = nil
 	ids = append(ids, noMeta.ID)
 	if err := db.Insert(ctx, noMeta); err != nil {
 		t.Fatal("вставка без meta:", err)
 	}
 	var isNull bool
-	if err := db.pool.QueryRow(ctx, "SELECT metainfo IS NULL FROM photos WHERE id = $1", noMeta.ID).Scan(&isNull); err != nil || !isNull {
-		t.Fatalf("metainfo без meta должен быть NULL: %v, %v", isNull, err)
+	if err := db.pool.QueryRow(ctx, "SELECT facesearch IS NULL FROM photos WHERE id = $1", noMeta.ID).Scan(&isNull); err != nil || !isNull {
+		t.Fatalf("facesearch без meta должен быть NULL: %v, %v", isNull, err)
 	}
-	if g, err := db.Get(ctx, noMeta.ID); err != nil || g.MetaInfo != nil {
+	if g, err := db.Get(ctx, noMeta.ID); err != nil || g.FaceSearch != nil {
 		t.Fatalf("Get без meta: %v, %+v", err, g)
 	}
-	if l, err := db.ListGroup(ctx, noMeta.Group); err != nil || len(l) != 1 || l[0].MetaInfo != nil {
+	if l, err := db.ListGroup(ctx, noMeta.Group); err != nil || len(l) != 1 || l[0].FaceSearch != nil {
 		t.Fatalf("ListGroup без meta: %v, %+v", err, l)
 	}
 
 	// дубли: отказ в Insert, Duplicates, DeleteDuplicate; дубли вставляются напрямую, минуя Insert
 	checkDedup(t, db, func(r *Record) {
 		if _, err := db.pool.Exec(ctx, `
-			INSERT INTO photos (id, file, metainfo, sha256, size_bytes, width, height, created_at, "group")
+			INSERT INTO photos (id, file, facesearch, sha256, size_bytes, width, height, created_at, "group")
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			r.ID, r.File, string(r.MetaInfo), r.SHA256, r.SizeBytes, r.Width, r.Height, r.CreatedAt, r.Group); err != nil {
+			r.ID, r.File, string(r.FaceSearch), r.SHA256, r.SizeBytes, r.Width, r.Height, r.CreatedAt, r.Group); err != nil {
 			t.Fatal("вставка дубля:", err)
 		}
 	}, func(id uuid.UUID) { ids = append(ids, id) })

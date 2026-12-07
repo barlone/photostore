@@ -70,7 +70,7 @@ func newFlakyEnv(t *testing.T) (*env, *flakyStore) {
 		t.Fatal(err)
 	}
 	fs := &flakyStore{Memory: metastore.NewMemory()}
-	srv := New(Options{APIToken: token, MaxUploadBytes: 1 << 20, MaxMetaBytes: 1024, MaxImagePixels: 1_000_000},
+	srv := New(Options{APIToken: token, MaxUploadBytes: 1 << 20, MaxFaceSearchBytes: 1024, MaxImagePixels: 1_000_000},
 		files, fs, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	return &env{t: t, h: srv.Handler(), meta: fs.Memory, root: root}, fs
 }
@@ -129,7 +129,7 @@ func TestCommitUnknown(t *testing.T) {
 	t.Run("строка сохранена", func(t *testing.T) {
 		e, fs := newFlakyEnv(t)
 		fs.commitLost = true
-		rec := e.do(uploadReq(part{"meta", "", okMeta}, part{"file", "a.jpg", string(makeJPEG(t, 10, 10))}))
+		rec := e.do(uploadReq(part{"facesearch", "", okFace}, part{"file", "a.jpg", string(makeJPEG(t, 10, 10))}))
 		expect(t, rec, http.StatusCreated)
 		got := decode[struct {
 			ID    string `json:"id"`

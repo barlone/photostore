@@ -22,14 +22,14 @@ type Config struct {
 
 	StoreDir string // абсолютный путь к папке хранилища картинок
 
-	DatabaseURL     string // строка подключения pgx (URL или key=value)
-	DBMaxConns      int32
-	DBQueryTimeout  time.Duration // таймаут одного запроса к БД (кроме поиска дублей)
-	MigrateOnStart  bool
-	MaxUploadBytes  int64
-	MaxMetaBytes    int64
-	MaxImagePixels  int64
-	MaxParallelJPEG int // одновременных декодирований JPEG; 0 - по числу ядер
+	DatabaseURL        string // строка подключения pgx (URL или key=value)
+	DBMaxConns         int32
+	DBQueryTimeout     time.Duration // таймаут одного запроса к БД (кроме поиска дублей)
+	MigrateOnStart     bool
+	MaxUploadBytes     int64
+	MaxFaceSearchBytes int64
+	MaxImagePixels     int64
+	MaxParallelJPEG    int // одновременных декодирований JPEG; 0 - по числу ядер
 }
 
 // Load читает ini-файл. Относительный store.dir считается от папки, где лежит файл конфигурации.
@@ -57,10 +57,10 @@ func Load(path string) (*Config, error) {
 		DBQueryTimeout: time.Duration(db.Key("query_timeout_sec").MustFloat64(30) * float64(time.Second)),
 		MigrateOnStart: db.Key("migrate").MustBool(true),
 
-		MaxUploadBytes:  int64(lim.Key("max_upload_mb").MustFloat64(20) * 1024 * 1024),
-		MaxMetaBytes:    int64(lim.Key("max_meta_kb").MustFloat64(256) * 1024),
-		MaxImagePixels:  int64(lim.Key("max_image_mpix").MustFloat64(80) * 1_000_000),
-		MaxParallelJPEG: lim.Key("max_parallel_decode").MustInt(0),
+		MaxUploadBytes:     int64(lim.Key("max_upload_mb").MustFloat64(20) * 1024 * 1024),
+		MaxFaceSearchBytes: int64(faceSearchKB(lim) * 1024),
+		MaxImagePixels:     int64(lim.Key("max_image_mpix").MustFloat64(80) * 1_000_000),
+		MaxParallelJPEG:    lim.Key("max_parallel_decode").MustInt(0),
 	}
 	if !filepath.IsAbs(c.StoreDir) {
 		c.StoreDir = filepath.Join(baseDir, c.StoreDir)
@@ -107,7 +107,7 @@ func (c *Config) validate() error {
 	switch {
 	case len(c.APIToken) < MinTokenLen:
 		return fmt.Errorf("[server] api_token должен быть задан и быть не короче %d символов", MinTokenLen)
-	case c.MaxUploadBytes <= 0 || c.MaxMetaBytes <= 0 || c.MaxImagePixels <= 0:
+	case c.MaxUploadBytes <= 0 || c.MaxFaceSearchBytes <= 0 || c.MaxImagePixels <= 0:
 		return fmt.Errorf("[limits]: ограничения должны быть положительными")
 	case c.DBMaxConns <= 0:
 		return fmt.Errorf("[database] max_conns должен быть положительным")
@@ -115,4 +115,13 @@ func (c *Config) validate() error {
 		return fmt.Errorf("[database] query_timeout_sec должен быть не меньше 1")
 	}
 	return nil
+}
+
+// faceSearchKB - лимит поля facesearch: max_facesearch_kb, а в старых ini-файлах - max_meta_kb
+// (поле называлось meta).
+func faceSearchKB(lim *ini.Section) float64 {
+	if !lim.HasKey("max_facesearch_kb") && lim.HasKey("max_meta_kb") {
+		return lim.Key("max_meta_kb").MustFloat64(256)
+	}
+	return lim.Key("max_facesearch_kb").MustFloat64(256)
 }

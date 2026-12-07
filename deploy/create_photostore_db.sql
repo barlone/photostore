@@ -103,7 +103,7 @@ CREATE SEQUENCE public.photos_group_seq
 CREATE TABLE public.photos (
     id         uuid        NOT NULL,
     file       varchar     NOT NULL,
-    metainfo   jsonb,
+    facesearch jsonb,
     sha256     text        NOT NULL,
     size_bytes bigint      NOT NULL,
     width      integer     NOT NULL,
@@ -120,8 +120,8 @@ ALTER SEQUENCE public.photos_group_seq OWNED BY public.photos."group";
 CREATE INDEX photos_group_idx    ON public.photos USING btree ("group");
 -- Поиск дублей по sha256 (не UNIQUE: см. schema.sql)
 CREATE INDEX photos_sha256_idx   ON public.photos USING btree (sha256);
--- Поиск по содержимому metainfo: metainfo @> '{"album": "..."}'
-CREATE INDEX photos_metainfo_idx ON public.photos USING gin (metainfo jsonb_path_ops);
+-- Поиск по содержимому facesearch: facesearch @> '{"version": 1}' (имя индекса - от прежней колонки metainfo)
+CREATE INDEX photos_metainfo_idx ON public.photos USING gin (facesearch jsonb_path_ops);
 
 -- END OBJECTS
 

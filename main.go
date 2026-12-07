@@ -1,6 +1,6 @@
 // photostore - REST API хранилища фотографий: картинки (JPEG) на файловой системе,
 // метаинформация в PostgreSQL. Сделан на основе scanstore (хранилище сканов документов), но без привязки
-// к документам: JSON клиента хранится целиком в колонке metainfo.
+// к документам: JSON поиска по лицу (поле facesearch) хранится целиком в одноимённой колонке.
 //
 //	photostore [-config config.ini]
 //	photostore -gen-token
@@ -88,11 +88,11 @@ func run(configPath string, log *slog.Logger) error {
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: api.New(api.Options{
-			APIToken:        cfg.APIToken,
-			MaxUploadBytes:  cfg.MaxUploadBytes,
-			MaxMetaBytes:    cfg.MaxMetaBytes,
-			MaxImagePixels:  cfg.MaxImagePixels,
-			MaxParallelJPEG: cfg.MaxParallelJPEG,
+			APIToken:           cfg.APIToken,
+			MaxUploadBytes:     cfg.MaxUploadBytes,
+			MaxFaceSearchBytes: cfg.MaxFaceSearchBytes,
+			MaxImagePixels:     cfg.MaxImagePixels,
+			MaxParallelJPEG:    cfg.MaxParallelJPEG,
 		}, files, db, log).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       5 * time.Minute, // загрузка 20 МБ по медленному каналу

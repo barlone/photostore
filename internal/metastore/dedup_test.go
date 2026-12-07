@@ -21,7 +21,7 @@ func randomSHA() string {
 func newRec(sha string, group int64) *Record {
 	id, _ := uuid.NewV7()
 	return &Record{
-		ID: id, File: "2026/10/" + id.String() + ".jpg", MetaInfo: []byte(`{}`),
+		ID: id, File: "2026/10/" + id.String() + ".jpg", FaceSearch: []byte(`{}`),
 		SHA256: sha, SizeBytes: 10, Width: 3, Height: 4, Group: group,
 		CreatedAt: time.Now().UTC().Truncate(time.Microsecond),
 	}

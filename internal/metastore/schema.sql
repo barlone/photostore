@@ -10,7 +10,7 @@ CREATE SEQUENCE IF NOT EXISTS photos_group_seq;
 CREATE TABLE IF NOT EXISTS photos (
     id         uuid        NOT NULL,   -- uuid7, выдаёт сервер
     file       varchar     NOT NULL,   -- путь к картинке относительно [store].dir, разделитель "/"
-    metainfo   jsonb,                  -- JSON клиента (поле meta); NULL, если meta не передавали
+    facesearch jsonb,                  -- JSON поиска по лицу (поле facesearch, файл .face); NULL, если не передавали
     sha256     text        NOT NULL,   -- hex, 64 символа
     size_bytes bigint      NOT NULL,
     width      integer     NOT NULL,
@@ -23,6 +23,18 @@ CREATE TABLE IF NOT EXISTS photos (
     CONSTRAINT photos_unique UNIQUE (file)
 );
 
+-- Колонка facesearch раньше называлась metainfo (поле meta): в старой таблице она переименовывается.
+-- Индекс photos_metainfo_idx при этом остаётся на ней же и сохраняет имя (так он называется и на проде).
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema = current_schema() AND table_name = 'photos' AND column_name = 'metainfo')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema = current_schema() AND table_name = 'photos' AND column_name = 'facesearch') THEN
+        ALTER TABLE photos RENAME COLUMN metainfo TO facesearch;
+    END IF;
+END $$;
+
 -- Последовательность принадлежит колонке: удалится вместе с ней.
 ALTER SEQUENCE photos_group_seq OWNED BY photos."group";
 
@@ -33,5 +45,5 @@ CREATE INDEX IF NOT EXISTS photos_group_idx ON photos ("group");
 -- (их находят GET /duplicates и photostore -dedupe).
 CREATE INDEX IF NOT EXISTS photos_sha256_idx ON photos (sha256);
 
--- Поиск по содержимому metainfo (metainfo @> '{"album": "..."}').
-CREATE INDEX IF NOT EXISTS photos_metainfo_idx ON photos USING gin (metainfo jsonb_path_ops);
+-- Поиск по содержимому facesearch (facesearch @> '{"version": 1}'). Имя - от прежней колонки metainfo.
+CREATE INDEX IF NOT EXISTS photos_metainfo_idx ON photos USING gin (facesearch jsonb_path_ops);

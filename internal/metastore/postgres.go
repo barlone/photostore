@@ -211,13 +211,13 @@ func insertTx(ctx context.Context, tx pgx.Tx, r *Record) (int64, error) {
 		}
 		group = &r.Group
 	}
-	var meta any // nil -> NULL в колонке metainfo
-	if r.MetaInfo != nil {
-		meta = string(r.MetaInfo)
+	var meta any // nil -> NULL в колонке facesearch
+	if r.FaceSearch != nil {
+		meta = string(r.FaceSearch)
 	}
 	var got int64
 	err = tx.QueryRow(ctx, `
-		INSERT INTO photos (id, file, metainfo, sha256, size_bytes, width, height, created_at, "group")
+		INSERT INTO photos (id, file, facesearch, sha256, size_bytes, width, height, created_at, "group")
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, nextval('photos_group_seq')))
 		RETURNING "group"`,
 		r.ID, r.File, meta, r.SHA256, r.SizeBytes, r.Width, r.Height, r.CreatedAt, group).Scan(&got)
@@ -312,7 +312,7 @@ func (p *Postgres) Get(ctx context.Context, id uuid.UUID) (*Record, error) {
 	r := Record{ID: id}
 	var meta []byte
 	err := p.pool.QueryRow(ctx, `
-		SELECT file, metainfo, sha256, size_bytes, width, height, created_at, "group"
+		SELECT file, facesearch, sha256, size_bytes, width, height, created_at, "group"
 		FROM photos WHERE id = $1`, id).
 		Scan(&r.File, &meta, &r.SHA256, &r.SizeBytes, &r.Width, &r.Height, &r.CreatedAt, &r.Group)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -321,7 +321,7 @@ func (p *Postgres) Get(ctx context.Context, id uuid.UUID) (*Record, error) {
 	if err != nil {
 		return nil, wrapErr(err)
 	}
-	r.MetaInfo = meta // NULL в колонке -> nil
+	r.FaceSearch = meta // NULL в колонке -> nil
 	return &r, nil
 }
 
@@ -335,7 +335,7 @@ func (p *Postgres) ListGroup(ctx context.Context, group int64) ([]Record, error)
 
 func (p *Postgres) listGroup(ctx context.Context, group int64) ([]Record, error) {
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, file, metainfo, sha256, size_bytes, width, height, created_at
+		SELECT id, file, facesearch, sha256, size_bytes, width, height, created_at
 		FROM photos WHERE "group" = $1 ORDER BY id`, group)
 	if err != nil {
 		return nil, err
@@ -348,7 +348,7 @@ func (p *Postgres) listGroup(ctx context.Context, group int64) ([]Record, error)
 		if err := rows.Scan(&r.ID, &r.File, &meta, &r.SHA256, &r.SizeBytes, &r.Width, &r.Height, &r.CreatedAt); err != nil {
 			return nil, err
 		}
-		r.MetaInfo = meta
+		r.FaceSearch = meta
 		out = append(out, r)
 	}
 	return out, rows.Err()
