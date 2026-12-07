@@ -70,7 +70,7 @@ func run(configPath string, log *slog.Logger) error {
 	}
 	files, err := filestore.Open(cfg.StoreDir)
 	if err != nil {
-		return fmt.Errorf("папка хранилища %s: %w", cfg.StoreDir, err)
+		return err // в ошибке уже есть путь и, при нехватке прав, что исправить
 	}
 
 	// Ctrl+C и Ctrl+Break на Windows приходят как os.Interrupt

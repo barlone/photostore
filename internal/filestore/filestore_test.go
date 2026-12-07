@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,5 +108,60 @@ func TestRemoveRel(t *testing.T) {
 	}
 	if err := s.RemoveRel("../x.jpg"); err == nil || errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("путь за пределами хранилища должен отвергаться: %v", err)
+	}
+}
+
+// Папка хранилища, в которую процесс не может писать (создана root при ручном запуске), - ошибка при старте
+// с подсказкой, а не 500 на каждую загрузку.
+func TestOpenNotWritable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("права папок через chmod на Windows не работают")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root пишет в любую папку")
+	}
+	root := t.TempDir()
+	if _, err := Open(root); err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(root, "tmp")
+	if err := os.Chmod(tmp, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(tmp, 0o755) })
+	_, err := Open(root)
+	if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "chown -R") {
+		t.Fatalf("ожидалась ошибка прав с подсказкой, получено %v", err)
+	}
+	_ = os.Chmod(tmp, 0o755)
+
+	// папка текущего месяца без прав на запись - тоже ошибка при старте
+	month := filepath.Join(root, time.Now().UTC().Format("2006"), time.Now().UTC().Format("01"))
+	if err := os.MkdirAll(month, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(month, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(month, 0o755) })
+	if _, err := Open(root); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("папка месяца без прав: ожидалась ошибка прав, получено %v", err)
+	}
+}
+
+// Проверка записи при старте не оставляет ни файлов, ни новых папок.
+func TestOpenLeavesNothing(t *testing.T) {
+	root := t.TempDir()
+	for range 3 {
+		if _, err := Open(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, _ := os.ReadDir(root)
+	if len(entries) != 1 || entries[0].Name() != "tmp" {
+		t.Fatalf("после Open в хранилище: %v", entries)
+	}
+	if left, _ := os.ReadDir(filepath.Join(root, "tmp")); len(left) != 0 {
+		t.Fatalf("в tmp остались файлы: %v", left)
 	}
 }

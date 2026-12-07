@@ -23,7 +23,7 @@ func runDedupe(ctx context.Context, configPath string, apply bool, out io.Writer
 	}
 	files, err := filestore.Open(cfg.StoreDir)
 	if err != nil {
-		return fmt.Errorf("папка хранилища %s: %w", cfg.StoreDir, err)
+		return err // в ошибке уже есть путь и, при нехватке прав, что исправить
 	}
 	dbCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	db, err := metastore.OpenPostgres(dbCtx, cfg.DatabaseURL, 2, cfg.MigrateOnStart, cfg.DBQueryTimeout)

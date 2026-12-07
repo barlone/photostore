@@ -16,9 +16,11 @@ package filestore
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/user"
 	"path"
 	"path/filepath"
 	"strings"
@@ -39,14 +41,59 @@ type Store struct {
 	tmp  string
 }
 
-// Open создаёт папки хранилища и удаляет зависшие временные файлы от прошлых запусков.
+// Open создаёт папки хранилища, проверяет, что в них можно писать, и удаляет зависшие временные файлы
+// от прошлых запусков.
 func Open(root string) (*Store, error) {
 	s := &Store{root: root, tmp: filepath.Join(root, tmpDirName)}
 	if err := os.MkdirAll(s.tmp, 0o755); err != nil {
+		return nil, writeErr(root, err)
+	}
+	if err := s.checkWritable(); err != nil {
 		return nil, err
 	}
 	s.cleanTmp()
 	return s, nil
+}
+
+// checkWritable пробует записать файл туда, где Put создаёт файлы и папки: в tmp, в корень и в уже
+// существующие папки текущего года и месяца. Без этой проверки сервер с папкой, созданной другим
+// пользователем (например, при ручном запуске от root), стартовал бы и отвечал 500 на каждую загрузку.
+// Новых папок проверка не создаёт: при недоступной БД systemd перезапускает службу каждые 5 с.
+func (s *Store) checkWritable() error {
+	now := time.Now().UTC()
+	year := filepath.Join(s.root, fmt.Sprintf("%04d", now.Year()))
+	dirs := []string{s.tmp, s.root, year, filepath.Join(year, fmt.Sprintf("%02d", int(now.Month())))}
+	for i, dir := range dirs {
+		if i >= 2 {
+			if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+				break // папки года (или месяца) ещё нет: её создаст Put в корне (или в папке года)
+			}
+		}
+		f, err := os.CreateTemp(dir, ".write-check-*")
+		if err != nil {
+			return writeErr(s.root, err)
+		}
+		name := f.Name()
+		_ = f.Close()
+		if err := os.Remove(name); err != nil {
+			return writeErr(s.root, err)
+		}
+	}
+	return nil
+}
+
+// writeErr - понятная ошибка нехватки прав: от какого пользователя работает процесс и что исправить.
+func writeErr(root string, err error) error {
+	who := "?"
+	if u, uerr := user.Current(); uerr == nil {
+		who = u.Username
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("нет прав на запись в хранилище %s (процесс работает от пользователя %s): %w. "+
+			"Папки хранилища должны принадлежать пользователю службы (User= в unit-файле); если их создал root "+
+			"при ручном запуске, верните их: chown -R <пользователь>:<группа> %s", root, who, err, root)
+	}
+	return fmt.Errorf("папка хранилища %s: %w", root, err)
 }
 
 func (s *Store) cleanTmp() {
