@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -745,4 +746,95 @@ func TestDuplicatesList(t *testing.T) {
 
 	// без токена
 	expect(t, e.do(httptest.NewRequest(http.MethodGet, "/duplicates", nil)), http.StatusUnauthorized)
+}
+
+func TestProgressiveJPEG(t *testing.T) {
+	img := makeJPEG(t, 16, 16)
+	if progressiveJPEG(img) {
+		t.Fatal("baseline JPEG принят за progressive")
+	}
+	if got := decodeBytes(img, 100); got != 300 {
+		t.Fatalf("оценка памяти baseline: %d", got)
+	}
+	// тот же файл с заголовком кадра SOF2 вместо SOF0
+	i := bytes.Index(img, []byte{0xFF, 0xC0})
+	if i < 0 {
+		t.Fatal("в файле нет SOF0")
+	}
+	prog := bytes.Clone(img)
+	prog[i+1] = 0xC2
+	if !progressiveJPEG(prog) {
+		t.Fatal("SOF2 не распознан")
+	}
+	if got := decodeBytes(prog, 100); got != 1500 {
+		t.Fatalf("оценка памяти progressive: %d", got)
+	}
+	// непонятное считается progressive: оценку памяти нельзя занижать
+	for _, data := range [][]byte{nil, {0xFF, 0xD8}, {0xFF, 0xD8, 0, 1, 2, 3}, {0xFF, 0xD8, 0xFF, 0xE0, 0, 0}, img[:i]} {
+		if !progressiveJPEG(data) {
+			t.Fatalf("%x не считается progressive", data)
+		}
+	}
+}
+
+// Бюджет памяти меньше одной картинки: она берёт его целиком и всё равно проверяется.
+func TestDecodeBudgetSmallerThanImage(t *testing.T) {
+	files, err := filestore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(Options{APIToken: token, MaxUploadBytes: 1 << 20, MaxFaceSearchBytes: 1024, MaxImagePixels: 1_000_000,
+		MaxDecodeBytes: 1, MaxParallelUploads: 1}, files, metastore.NewMemory(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	e := &env{t: t, h: srv.Handler()}
+	for range 3 {
+		expect(t, e.do(uploadReq(part{"file", "a.jpg", string(makeJPEG(t, 20, 20))})), http.StatusCreated)
+	}
+}
+
+// slowDupStore - поиск дублей, который не заканчивается, пока его не прервут.
+type slowDupStore struct {
+	*metastore.Memory
+	entered chan struct{}
+}
+
+func (s slowDupStore) Duplicates(ctx context.Context) ([]metastore.Duplicate, error) {
+	s.entered <- struct{}{}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestDuplicatesOneAtATimeAndTimeout(t *testing.T) {
+	files, err := filestore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := slowDupStore{metastore.NewMemory(), make(chan struct{}, 1)}
+	srv := New(Options{APIToken: token, MaxUploadBytes: 1 << 20, MaxFaceSearchBytes: 1024, MaxImagePixels: 1_000_000},
+		files, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	srv.dupTimeout = 300 * time.Millisecond
+	e := &env{t: t, h: srv.Handler()}
+
+	first := make(chan *httptest.ResponseRecorder)
+	go func() { first <- e.get("/duplicates") }()
+	<-store.entered
+
+	// второй запрос, пока идёт первый: сразу 503, в БД не идёт
+	rec := e.get("/duplicates")
+	expect(t, rec, http.StatusServiceUnavailable)
+	if rec.Header().Get("Retry-After") == "" || !strings.Contains(rec.Body.String(), "уже выполняется") {
+		t.Fatalf("ответ на второй запрос: %v %s", rec.Header(), rec.Body)
+	}
+	// загрузка при этом работает
+	expect(t, e.do(uploadReq(part{"file", "a.jpg", string(makeJPEG(t, 10, 10))})), http.StatusCreated)
+
+	// первый прерван по времени
+	rec = <-first
+	expect(t, rec, http.StatusServiceUnavailable)
+	if !strings.Contains(rec.Body.String(), "не уложился") {
+		t.Fatalf("ответ на прерванный запрос: %s", rec.Body)
+	}
+	// место освободилось: следующий запрос снова доходит до поиска
+	go func() { first <- e.get("/duplicates") }()
+	<-store.entered
+	<-first
 }

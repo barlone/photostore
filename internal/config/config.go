@@ -29,7 +29,9 @@ type Config struct {
 	MaxUploadBytes     int64
 	MaxFaceSearchBytes int64
 	MaxImagePixels     int64
-	MaxParallelJPEG    int // одновременных декодирований JPEG; 0 - по числу ядер
+	MaxParallelJPEG    int   // одновременных декодирований JPEG; 0 - по числу ядер
+	MaxDecodeBytes     int64 // общая память одновременных проверок JPEG
+	MaxParallelUploads int   // одновременных загрузок; 0 - значение по умолчанию сервера
 }
 
 // Load читает ini-файл. Относительный store.dir считается от папки, где лежит файл конфигурации.
@@ -61,6 +63,8 @@ func Load(path string) (*Config, error) {
 		MaxFaceSearchBytes: int64(faceSearchKB(lim) * 1024),
 		MaxImagePixels:     int64(lim.Key("max_image_mpix").MustFloat64(80) * 1_000_000),
 		MaxParallelJPEG:    lim.Key("max_parallel_decode").MustInt(0),
+		MaxDecodeBytes:     int64(lim.Key("max_decode_memory_mb").MustFloat64(2048) * 1024 * 1024),
+		MaxParallelUploads: lim.Key("max_parallel_uploads").MustInt(0),
 	}
 	if !filepath.IsAbs(c.StoreDir) {
 		c.StoreDir = filepath.Join(baseDir, c.StoreDir)
@@ -107,7 +111,7 @@ func (c *Config) validate() error {
 	switch {
 	case len(c.APIToken) < MinTokenLen:
 		return fmt.Errorf("[server] api_token должен быть задан и быть не короче %d символов", MinTokenLen)
-	case c.MaxUploadBytes <= 0 || c.MaxFaceSearchBytes <= 0 || c.MaxImagePixels <= 0:
+	case c.MaxUploadBytes <= 0 || c.MaxFaceSearchBytes <= 0 || c.MaxImagePixels <= 0 || c.MaxDecodeBytes <= 0:
 		return fmt.Errorf("[limits]: ограничения должны быть положительными")
 	case c.DBMaxConns <= 0:
 		return fmt.Errorf("[database] max_conns должен быть положительным")

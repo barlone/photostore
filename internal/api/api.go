@@ -12,7 +12,8 @@
 //	                        поля facesearch и sha256 - только при ?facesearch=yes и ?sha256=yes
 //	GET  /photos/{id}/meta  колонки таблицы photos; "facesearch" - переданный facesearch (null, если его не передавали)
 //	GET  /duplicates        {count, duplicates: [{sha256, keep: {id, group}, drop: [{id, group}, ...]}]} -
-//	                        дубли, попавшие в таблицу в обход API (удаляет их photostore -dedupe -apply)
+//	                        дубли, попавшие в таблицу в обход API (удаляет их photostore -dedupe -apply);
+//	                        один запрос за раз и не дольше 4 минут, иначе 503
 //	GET  /health            проверка живости и доступности БД
 //
 // Ошибки - JSON {"detail": "..."}, как в scanstore. Если БД недоступна (перезапуск, обрыв сети, таймаут
@@ -25,6 +26,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -34,6 +36,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/sync/semaphore"
 
 	"photostore-api-gate/internal/filestore"
 	"photostore-api-gate/internal/metastore"
@@ -45,7 +48,19 @@ type Options struct {
 	MaxFaceSearchBytes int64
 	MaxImagePixels     int64
 	MaxParallelJPEG    int // 0 - по числу ядер
+	// MaxDecodeBytes - сколько памяти одновременно могут занять проверки JPEG; 0 - DefaultMaxDecodeBytes.
+	MaxDecodeBytes int64
+	// MaxParallelUploads - сколько загрузок обрабатывается одновременно (остальные ждут); 0 - DefaultMaxParallelUploads.
+	MaxParallelUploads int
 }
+
+const (
+	DefaultMaxDecodeBytes     = 2 << 30
+	DefaultMaxParallelUploads = 32
+	// duplicatesTimeout - предел поиска дублей через API. Он меньше WriteTimeout сервера (5 минут): ответ,
+	// найденный позже, отправить уже нельзя. На большой таблице дубли ищет photostore -dedupe (без предела).
+	duplicatesTimeout = 4 * time.Minute
+)
 
 type Server struct {
 	opt       Options
@@ -53,8 +68,17 @@ type Server struct {
 	files     *filestore.Store
 	meta      metastore.Store
 	log       *slog.Logger
-	// Полное декодирование JPEG съедает ширина*высота*3 байт памяти - ограничиваем параллельность.
-	decodeSlots chan struct{}
+	// Полное декодирование JPEG занимает от 3 (baseline) до 15 (progressive) байт памяти на пиксель.
+	// decodeSlots ограничивает число одновременных декодирований (процессор), decodeMem - их общую
+	// память: каждая проверка берёт из него свою оценку (decodeBytes), но не больше decodeBudget.
+	decodeSlots  chan struct{}
+	decodeMem    *semaphore.Weighted
+	decodeBudget int64
+	// uploadSlots ограничивает число загрузок, тела которых одновременно лежат в памяти.
+	uploadSlots chan struct{}
+	// dupSlot - поиск дублей (GROUP BY по всей таблице) идёт не больше одного за раз, не дольше dupTimeout.
+	dupSlot    chan struct{}
+	dupTimeout time.Duration
 }
 
 func New(opt Options, files *filestore.Store, meta metastore.Store, log *slog.Logger) *Server {
@@ -62,13 +86,26 @@ func New(opt Options, files *filestore.Store, meta metastore.Store, log *slog.Lo
 	if n <= 0 {
 		n = runtime.GOMAXPROCS(0)
 	}
+	budget := opt.MaxDecodeBytes
+	if budget <= 0 {
+		budget = DefaultMaxDecodeBytes
+	}
+	uploads := opt.MaxParallelUploads
+	if uploads <= 0 {
+		uploads = DefaultMaxParallelUploads
+	}
 	return &Server{
-		opt:         opt,
-		tokenHash:   sha256.Sum256([]byte(opt.APIToken)),
-		files:       files,
-		meta:        meta,
-		log:         log,
-		decodeSlots: make(chan struct{}, n),
+		opt:          opt,
+		tokenHash:    sha256.Sum256([]byte(opt.APIToken)),
+		files:        files,
+		meta:         meta,
+		log:          log,
+		decodeSlots:  make(chan struct{}, n),
+		decodeMem:    semaphore.NewWeighted(budget),
+		decodeBudget: budget,
+		uploadSlots:  make(chan struct{}, uploads),
+		dupSlot:      make(chan struct{}, 1),
+		dupTimeout:   duplicatesTimeout,
 	}
 }
 
@@ -249,8 +286,28 @@ func newPhotoRefJSON(r metastore.PhotoRef) photoRefJSON {
 // getDuplicates - только чтение: по одному элементу на sha256, у которого больше одного фото.
 // keep - самое раннее фото (минимальный id), drop - остальные в порядке id; элементы - в порядке keep.id.
 // Внешние базы, хранящие id фото, по этому списку переводят ссылки с drop на keep.
+//
+// Запрос читает всю таблицу и держит соединение пула, поэтому одновременно идёт только один (второй
+// сразу получает 503) и не дольше dupTimeout: иначе несколько таких запросов заняли бы весь пул,
+// и загрузки получали бы 503.
 func (s *Server) getDuplicates(w http.ResponseWriter, r *http.Request) {
-	dups, err := s.meta.Duplicates(r.Context())
+	select {
+	case s.dupSlot <- struct{}{}:
+		defer func() { <-s.dupSlot }()
+	default:
+		w.Header().Set("Retry-After", retryAfterSec)
+		writeError(w, http.StatusServiceUnavailable, "поиск дублей уже выполняется, повторите запрос позже")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), s.dupTimeout)
+	defer cancel()
+	dups, err := s.meta.Duplicates(ctx)
+	if err != nil && ctx.Err() == context.DeadlineExceeded && r.Context().Err() == nil {
+		s.log.Warn("поиск дублей прерван по времени", "timeout", s.dupTimeout, "err", err)
+		writeError(w, http.StatusServiceUnavailable, fmt.Sprintf(
+			"поиск дублей не уложился в %s: на большой таблице используйте photostore -dedupe", s.dupTimeout))
+		return
+	}
 	if err != nil {
 		s.internalError(w, r, "поиск дублей", err)
 		return

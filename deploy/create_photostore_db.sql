@@ -120,8 +120,7 @@ ALTER SEQUENCE public.photos_group_seq OWNED BY public.photos."group";
 CREATE INDEX photos_group_idx    ON public.photos USING btree ("group");
 -- Поиск дублей по sha256 (не UNIQUE: см. schema.sql)
 CREATE INDEX photos_sha256_idx   ON public.photos USING btree (sha256);
--- Поиск по содержимому facesearch: facesearch @> '{"version": 1}' (имя индекса - от прежней колонки metainfo)
-CREATE INDEX photos_metainfo_idx ON public.photos USING gin (facesearch jsonb_path_ops);
+-- GIN-индекса по facesearch (photos_metainfo_idx) нет намеренно: см. schema.sql
 
 -- END OBJECTS
 

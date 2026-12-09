@@ -77,9 +77,10 @@ func run(configPath string, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	dbCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	db, err := metastore.OpenPostgres(dbCtx, cfg.DatabaseURL, cfg.DBMaxConns, cfg.MigrateOnStart, cfg.DBQueryTimeout)
-	cancel()
+	if cfg.MigrateOnStart {
+		log.Info("подключение к БД и проверка схемы (создание недостающего индекса на большой таблице идёт долго)")
+	}
+	db, err := metastore.OpenPostgres(ctx, cfg.DatabaseURL, cfg.DBMaxConns, cfg.MigrateOnStart, cfg.DBQueryTimeout)
 	if err != nil {
 		return err
 	}
@@ -93,6 +94,8 @@ func run(configPath string, log *slog.Logger) error {
 			MaxFaceSearchBytes: cfg.MaxFaceSearchBytes,
 			MaxImagePixels:     cfg.MaxImagePixels,
 			MaxParallelJPEG:    cfg.MaxParallelJPEG,
+			MaxDecodeBytes:     cfg.MaxDecodeBytes,
+			MaxParallelUploads: cfg.MaxParallelUploads,
 		}, files, db, log).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       5 * time.Minute, // загрузка 20 МБ по медленному каналу

@@ -37,6 +37,8 @@ const (
 	DefaultQueryTimeout = 30 * time.Second
 	// defaultConnectTimeout - таймаут установки соединения, если в строке подключения нет connect_timeout.
 	defaultConnectTimeout = 10 * time.Second
+	// connectCheckTimeout - сколько OpenPostgres ждёт первого ответа БД (подключение и ping).
+	connectCheckTimeout = 15 * time.Second
 )
 
 type Postgres struct {
@@ -44,7 +46,8 @@ type Postgres struct {
 	queryTimeout time.Duration
 }
 
-// OpenPostgres подключается к БД и, если migrate, создаёт таблицы. queryTimeout ограничивает каждый запрос
+// OpenPostgres подключается к БД (ждёт ответа не дольше connectCheckTimeout) и, если migrate, создаёт
+// таблицы и индексы - это ограничено только ctx. queryTimeout ограничивает каждый запрос
 // (0 - DefaultQueryTimeout).
 func OpenPostgres(ctx context.Context, dsn string, maxConns int32, migrate bool, queryTimeout time.Duration) (*Postgres, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
@@ -69,11 +72,17 @@ func OpenPostgres(ctx context.Context, dsn string, maxConns int32, migrate bool,
 	if err != nil {
 		return nil, err
 	}
-	if err := pool.Ping(ctx); err != nil {
+	pingCtx, cancel := context.WithTimeout(ctx, connectCheckTimeout)
+	err = pool.Ping(pingCtx)
+	cancel()
+	if err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("подключение к БД: %w", wrapErr(err))
 	}
 	if migrate {
+		// Схема выполняется без своего таймаута (только ctx вызывающего): если на большой таблице нет
+		// одного из индексов, CREATE INDEX идёт долго, и предел по времени превратил бы старт в
+		// бесконечные перезапуски. Оборванную связь находит TCP keepalive.
 		// простой протокол: несколько команд в одном Exec
 		if _, err := pool.Exec(ctx, schemaSQL, pgx.QueryExecModeSimpleProtocol); err != nil {
 			pool.Close()

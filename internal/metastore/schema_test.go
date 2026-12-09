@@ -17,7 +17,8 @@ import (
 //	go test ./internal/metastore -run TestSchemaMigration -v
 //
 // - во временной схеме: таблица старого вида (колонка metainfo) получает колонку facesearch с теми же
-// данными, индекс photos_metainfo_idx переезжает на неё; повторное выполнение ничего не меняет;
+// данными, её индекс photos_metainfo_idx (схема его больше не создаёт, но и не удаляет) переезжает на неё;
+// повторное выполнение ничего не меняет;
 // - в схеме по умолчанию (настоящая таблица photos): schema.sql выполняется без ошибок.
 func TestSchemaMigration(t *testing.T) {
 	dsn := os.Getenv("PHOTOSTORE_TEST_DSN")

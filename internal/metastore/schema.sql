@@ -45,5 +45,8 @@ CREATE INDEX IF NOT EXISTS photos_group_idx ON photos ("group");
 -- (их находят GET /duplicates и photostore -dedupe).
 CREATE INDEX IF NOT EXISTS photos_sha256_idx ON photos (sha256);
 
--- Поиск по содержимому facesearch (facesearch @> '{"version": 1}'). Имя - от прежней колонки metainfo.
-CREATE INDEX IF NOT EXISTS photos_metainfo_idx ON photos USING gin (facesearch jsonb_path_ops);
+-- GIN-индекса по facesearch (photos_metainfo_idx, jsonb_path_ops) схема больше не создаёт: он заводит ключ
+-- на каждое значение JSON, включая все 128 чисел вектора SFace каждого лица (~10 КБ индекса на фото,
+-- в 60 раз больше индекса по sha256), замедляет вставки, а для поиска по векторам не годится.
+-- В существующей базе индекс остаётся, пока его не удалят вручную:
+--     DROP INDEX CONCURRENTLY IF EXISTS photos_metainfo_idx;

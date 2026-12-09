@@ -38,6 +38,14 @@ func clientErr(status int, format string, args ...any) error {
 const multipartOverhead = 64 * 1024
 
 func (s *Server) addPhoto(w http.ResponseWriter, r *http.Request) {
+	// Тело загрузки (до max_upload_mb) читается в память целиком, поэтому число одновременных загрузок
+	// ограничено: лишние ждут здесь, ещё не прочитав тело.
+	select {
+	case s.uploadSlots <- struct{}{}:
+		defer func() { <-s.uploadSlots }()
+	case <-r.Context().Done():
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, s.opt.MaxUploadBytes+s.opt.MaxFaceSearchBytes+multipartOverhead)
 	up, err := s.readUpload(r)
 	if err != nil {
@@ -233,7 +241,7 @@ func (s *Server) readUpload(r *http.Request) (*upload, error) {
 	if up.facesearch, err = parseFaceSearch(rawFace); err != nil {
 		return nil, err
 	}
-	if up.width, up.height, err = s.checkJPEG(up.data); err != nil {
+	if up.width, up.height, err = s.checkJPEG(r.Context(), up.data); err != nil {
 		return nil, err
 	}
 	return &up, nil
@@ -260,19 +268,78 @@ func bodyErr(err error) error {
 
 func mb(n int64) string { return fmt.Sprintf("%.4g МБ", float64(n)/(1024*1024)) }
 
+// Память декодера image/jpeg на пиксель. Baseline: только картинка (YCbCr, без прореживания - 3 байта).
+// Progressive: до конца файла хранятся ещё и коэффициенты всех блоков как int32 (progCoeffs) - 4 байта
+// на отсчёт, 12 на пиксель.
+const (
+	baselineBytesPerPixel    = 3
+	progressiveBytesPerPixel = 15
+)
+
+// decodeBytes - оценка сверху памяти, которую займёт jpeg.Decode.
+func decodeBytes(data []byte, pixels int64) int64 {
+	if progressiveJPEG(data) {
+		return pixels * progressiveBytesPerPixel
+	}
+	return pixels * baselineBytesPerPixel
+}
+
+// progressiveJPEG сообщает, нужно ли считать файл progressive. false - только если первый заголовок кадра
+// точно baseline (SOF0) или extended sequential (SOF1); всё непонятное считается progressive, чтобы
+// не занизить оценку памяти (декодер терпимее к мусору между сегментами, чем этот разбор).
+func progressiveJPEG(data []byte) bool {
+	i := 2 // после SOI
+	for i+4 <= len(data) {
+		if data[i] != 0xFF {
+			return true
+		}
+		m := data[i+1]
+		switch {
+		case m == 0xFF: // заполнитель перед маркером
+			i++
+			continue
+		case m == 0xC0 || m == 0xC1:
+			return false
+		case m == 0xC2 || m == 0xDA || m == 0xD9: // SOF2; данные или конец файла раньше заголовка кадра
+			return true
+		case m == 0x01 || m >= 0xD0 && m <= 0xD7: // маркеры без длины
+			i += 2
+			continue
+		}
+		n := int(data[i+2])<<8 | int(data[i+3])
+		if n < 2 {
+			return true
+		}
+		i += 2 + n
+	}
+	return true
+}
+
 // checkJPEG: файл должен полностью декодироваться (обрезанный не попадёт в хранилище).
-// Хранится он как получен, без перекодирования.
-func (s *Server) checkJPEG(data []byte) (width, height int, err error) {
+// Хранится он как получен, без перекодирования. Перед декодированием проверка ждёт свою долю памяти
+// (decodeMem) и свободное ядро (decodeSlots); если клиент за это время ушёл, возвращает ошибку контекста.
+func (s *Server) checkJPEG(ctx context.Context, data []byte) (width, height int, err error) {
 	bad := clientErr(http.StatusUnprocessableEntity, "file должен быть корректным JPEG-изображением")
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return 0, 0, bad
 	}
-	if int64(cfg.Width)*int64(cfg.Height) > s.opt.MaxImagePixels {
+	pixels := int64(cfg.Width) * int64(cfg.Height)
+	if pixels > s.opt.MaxImagePixels {
 		return 0, 0, clientErr(http.StatusUnprocessableEntity, "изображение %dx%d больше %d мегапикселей",
 			cfg.Width, cfg.Height, s.opt.MaxImagePixels/1_000_000)
 	}
-	s.decodeSlots <- struct{}{}
+	// картинка крупнее всего бюджета берёт его целиком и декодируется одна
+	need := min(decodeBytes(data, pixels), s.decodeBudget)
+	if err := s.decodeMem.Acquire(ctx, need); err != nil {
+		return 0, 0, err
+	}
+	defer s.decodeMem.Release(need)
+	select {
+	case s.decodeSlots <- struct{}{}:
+	case <-ctx.Done():
+		return 0, 0, ctx.Err()
+	}
 	_, err = jpeg.Decode(bytes.NewReader(data))
 	<-s.decodeSlots
 	if err != nil {

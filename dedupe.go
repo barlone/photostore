@@ -7,7 +7,6 @@ import (
 	"io"
 	"io/fs"
 	"strings"
-	"time"
 
 	"photostore-api-gate/internal/config"
 	"photostore-api-gate/internal/filestore"
@@ -25,9 +24,7 @@ func runDedupe(ctx context.Context, configPath string, apply bool, out io.Writer
 	if err != nil {
 		return err // в ошибке уже есть путь и, при нехватке прав, что исправить
 	}
-	dbCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	db, err := metastore.OpenPostgres(dbCtx, cfg.DatabaseURL, 2, cfg.MigrateOnStart, cfg.DBQueryTimeout)
-	cancel()
+	db, err := metastore.OpenPostgres(ctx, cfg.DatabaseURL, 2, cfg.MigrateOnStart, cfg.DBQueryTimeout)
 	if err != nil {
 		return err
 	}

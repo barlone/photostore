@@ -11,7 +11,8 @@
 // потоке (100 млн в год, ~8 млн в месяц) в конечной папке ~130 файлов. Папки по месяцам удобны для
 // инкрементного бэкапа.
 //
-// Запись атомарная: <root>/tmp/*.part -> fsync -> rename. Файл неизменяем, перезаписи нет.
+// Запись атомарная: <root>/tmp/*.part -> fsync -> rename -> fsync папки (и новых папок на пути к ней).
+// Файл неизменяем, перезаписи нет.
 package filestore
 
 import (
@@ -23,7 +24,9 @@ import (
 	"os/user"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -149,7 +152,8 @@ func relDir(id uuid.UUID) string {
 // только когда есть строка в БД, поэтому недописанный файл никому не виден.
 func (s *Store) Put(id uuid.UUID, data []byte) (err error) {
 	dst := s.Path(id)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	dir := filepath.Dir(dst)
+	if err := s.mkdirAll(dir); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(s.tmp, "*"+partSuffix)
@@ -173,7 +177,63 @@ func (s *Store) Put(id uuid.UUID, data []byte) (err error) {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, dst)
+	if err = os.Rename(tmp, dst); err != nil {
+		return err
+	}
+	// Без fsync папки имя файла может не пережить отключение питания, а строка в БД к тому времени
+	// уже зафиксирована: получилась бы строка без файла.
+	if err = syncDir(dir); err != nil {
+		_ = os.Remove(dst)
+		return err
+	}
+	return nil
+}
+
+// mkdirAll создаёт папку dir внутри хранилища вместе с недостающими родителями. Обычный случай - папка
+// уже есть (один Stat). Иначе путь проходится от корня, и после каждого уровня выполняется fsync
+// родителя - в том числе когда папку только что создала параллельная загрузка и ещё не успела
+// закрепить её сама.
+func (s *Store) mkdirAll(dir string) error {
+	if info, err := os.Stat(dir); err == nil && info.IsDir() {
+		return nil
+	}
+	rel, err := filepath.Rel(s.root, dir)
+	if err != nil {
+		return err
+	}
+	cur := s.root
+	for _, name := range strings.Split(rel, string(filepath.Separator)) {
+		parent := cur
+		cur = filepath.Join(cur, name)
+		if err := os.Mkdir(cur, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		if err := syncDir(parent); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// syncDir - fsync папки: закрепляет на диске имена созданных в ней файлов и папок. На Windows папку
+// так синхронизировать нельзя (и NTFS ведёт журнал метаданных сам) - там это пустая операция.
+// EINVAL означает, что файловая система не умеет fsync для папок, - это не ошибка записи.
+func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
+	if errors.Is(err, syscall.EINVAL) {
+		return nil
+	}
+	return err
 }
 
 // Remove удаляет картинку - откат, если метаданные записать не удалось.
