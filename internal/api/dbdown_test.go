@@ -40,11 +40,11 @@ func (f *flakyStore) Get(ctx context.Context, id uuid.UUID) (*metastore.Record, 
 	return f.Memory.Get(ctx, id)
 }
 
-func (f *flakyStore) ListGroup(ctx context.Context, g int64) ([]metastore.Record, error) {
+func (f *flakyStore) ListGroup(ctx context.Context, g int64, withFace bool) ([]metastore.Record, error) {
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
-	return f.Memory.ListGroup(ctx, g)
+	return f.Memory.ListGroup(ctx, g, withFace)
 }
 
 func (f *flakyStore) Ping(ctx context.Context) error { return f.pingErr }

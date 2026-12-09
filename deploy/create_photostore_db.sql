@@ -28,7 +28,8 @@ SELECT current_setting('server_version_num')::int >= 150000 AS version_ok \gset
     \echo 'Версия подходит.'
 \else
     \echo 'ОШИБКА: нужен PostgreSQL 15 или новее.'
-    \quit
+    -- ошибка, а не \quit: с ON_ERROR_STOP psql завершится с ненулевым кодом, и вызывающий скрипт её заметит
+    DO $$ BEGIN RAISE EXCEPTION 'нужен PostgreSQL 15 или новее'; END $$;
 \endif
 
 \echo
@@ -36,7 +37,7 @@ SELECT current_setting('server_version_num')::int >= 150000 AS version_ok \gset
 SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'photostore') AS db_exists \gset
 \if :db_exists
     \echo 'ОШИБКА: база photostore уже существует. Скрипт создаёт базу с нуля и ничего не меняет.'
-    \quit
+    DO $$ BEGIN RAISE EXCEPTION 'база photostore уже существует'; END $$;
 \endif
 \echo 'Базы нет, продолжаем.'
 

@@ -37,6 +37,8 @@ const (
 	partSuffix = ".part"
 	// Недописанные временные файлы старше этого возраста удаляются при старте.
 	staleTmpAge = time.Hour
+	// Права картинок: владелец пишет, группа читает.
+	fileMode = 0o640
 )
 
 type Store struct {
@@ -167,6 +169,12 @@ func (s *Store) Put(id uuid.UUID, data []byte) (err error) {
 		}
 	}()
 	if _, err = f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	// CreateTemp создаёт файл с правами 0600; картинки должны читаться и группой службы (резервное
+	// копирование, раздача файлов), как папки хранилища. Остальным доступа нет.
+	if err = f.Chmod(fileMode); err != nil {
 		_ = f.Close()
 		return err
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -115,5 +116,45 @@ func TestDedupeErrors(t *testing.T) {
 	}
 	if _, err := os.Stat(files.Path(ids[1])); err != nil {
 		t.Fatal("строка не удалена, а файл удалён")
+	}
+}
+
+// notFoundDelete - строки дублей уже удалены прошлым (прерванным) запуском.
+type notFoundDelete struct{ *metastore.Memory }
+
+func (notFoundDelete) DeleteDuplicate(context.Context, uuid.UUID) (string, error) {
+	return "", metastore.ErrNotFound
+}
+
+// Строка уже удалена, а файл остался: он убирается по пути из photos.file, даже если это старая
+// раскладка ГГГГ/ММ/<uuid>.jpg, где путь по id не вычислить.
+func TestDedupeRemovesOrphanByStoredPath(t *testing.T) {
+	root := t.TempDir()
+	files, err := filestore.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := metastore.NewMemory()
+	keep, _ := uuid.NewV7()
+	drop, _ := uuid.NewV7()
+	oldRel := "2020/01/" + drop.String() + ".jpg"
+	mem.Put(metastore.Record{ID: keep, File: filestore.Rel(keep), SHA256: "aa", Group: 1})
+	mem.Put(metastore.Record{ID: drop, File: oldRel, SHA256: "aa", Group: 2})
+	oldAbs, err := files.Abs(oldRel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(oldAbs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldAbs, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := dedupe(context.Background(), notFoundDelete{mem}, files, true, &out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if _, err := os.Stat(oldAbs); !os.IsNotExist(err) {
+		t.Fatalf("файл старой раскладки остался: %v\n%s", err, out.String())
 	}
 }

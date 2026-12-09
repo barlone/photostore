@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"path/filepath"
@@ -37,7 +38,9 @@ type Config struct {
 // Load читает ini-файл. Относительный store.dir считается от папки, где лежит файл конфигурации.
 func Load(path string) (*Config, error) {
 	// Комментарии - только отдельной строкой: ; и # могут встречаться в паролях и токенах.
-	f, err := ini.LoadSources(ini.LoadOptions{Insensitive: true, IgnoreInlineComment: true}, path)
+	// Перенос строки через "\" в конце отключён: пароль может оканчиваться на "\", и следующая строка
+	// файла стала бы его продолжением.
+	f, err := ini.LoadSources(ini.LoadOptions{Insensitive: true, IgnoreInlineComment: true, IgnoreContinuation: true}, path)
 	if err != nil {
 		return nil, fmt.Errorf("чтение %s: %w", path, err)
 	}
@@ -49,28 +52,32 @@ func Load(path string) (*Config, error) {
 	srv := f.Section("server")
 	db := f.Section("database")
 	lim := f.Section("limits")
+	v := &values{}
 	c := &Config{
-		Addr:     net.JoinHostPort(srv.Key("host").MustString("127.0.0.1"), strconv.Itoa(srv.Key("port").MustInt(8000))),
+		Addr:     net.JoinHostPort(srv.Key("host").MustString("127.0.0.1"), strconv.Itoa(v.int(srv, "port", 8000))),
 		APIToken: strings.TrimSpace(srv.Key("api_token").String()),
 
 		StoreDir: f.Section("store").Key("dir").MustString("store"),
 
-		DBMaxConns:     int32(db.Key("max_conns").MustInt(10)),
-		DBQueryTimeout: time.Duration(db.Key("query_timeout_sec").MustFloat64(30) * float64(time.Second)),
-		MigrateOnStart: db.Key("migrate").MustBool(true),
+		DBMaxConns:     int32(v.int(db, "max_conns", 10)),
+		DBQueryTimeout: time.Duration(v.float(db, "query_timeout_sec", 30) * float64(time.Second)),
+		MigrateOnStart: v.bool(db, "migrate", true),
 
-		MaxUploadBytes:     int64(lim.Key("max_upload_mb").MustFloat64(20) * 1024 * 1024),
-		MaxFaceSearchBytes: int64(faceSearchKB(lim) * 1024),
-		MaxImagePixels:     int64(lim.Key("max_image_mpix").MustFloat64(80) * 1_000_000),
-		MaxParallelJPEG:    lim.Key("max_parallel_decode").MustInt(0),
-		MaxDecodeBytes:     int64(lim.Key("max_decode_memory_mb").MustFloat64(2048) * 1024 * 1024),
-		MaxParallelUploads: lim.Key("max_parallel_uploads").MustInt(0),
+		MaxUploadBytes:     int64(v.float(lim, "max_upload_mb", 20) * 1024 * 1024),
+		MaxFaceSearchBytes: int64(faceSearchKB(lim, v) * 1024),
+		MaxImagePixels:     int64(v.float(lim, "max_image_mpix", 80) * 1_000_000),
+		MaxParallelJPEG:    v.int(lim, "max_parallel_decode", 0),
+		MaxDecodeBytes:     int64(v.float(lim, "max_decode_memory_mb", 2048) * 1024 * 1024),
+		MaxParallelUploads: v.int(lim, "max_parallel_uploads", 0),
 	}
 	if !filepath.IsAbs(c.StoreDir) {
 		c.StoreDir = filepath.Join(baseDir, c.StoreDir)
 	}
-	if c.DatabaseURL, err = databaseURL(db); err != nil {
-		return nil, err
+	if c.DatabaseURL, err = databaseURL(db, v); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if v.err != nil {
+		return nil, fmt.Errorf("%s: %w", path, v.err)
 	}
 	if err := c.validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -80,7 +87,7 @@ func Load(path string) (*Config, error) {
 
 // databaseURL: явный dsn имеет приоритет, иначе URL собирается из отдельных полей
 // (url.UserPassword экранирует спецсимволы в пароле).
-func databaseURL(s *ini.Section) (string, error) {
+func databaseURL(s *ini.Section, v *values) (string, error) {
 	if dsn := strings.TrimSpace(s.Key("dsn").String()); dsn != "" {
 		return dsn, nil
 	}
@@ -90,7 +97,7 @@ func databaseURL(s *ini.Section) (string, error) {
 	}
 	u := url.URL{
 		Scheme: "postgres",
-		Host:   net.JoinHostPort(s.Key("host").MustString("localhost"), strconv.Itoa(s.Key("port").MustInt(5432))),
+		Host:   net.JoinHostPort(s.Key("host").MustString("localhost"), strconv.Itoa(v.int(s, "port", 5432))),
 		Path:   "/" + name,
 	}
 	if user := s.Key("user").String(); user != "" {
@@ -123,9 +130,67 @@ func (c *Config) validate() error {
 
 // faceSearchKB - лимит поля facesearch: max_facesearch_kb, а в старых ini-файлах - max_meta_kb
 // (поле называлось meta).
-func faceSearchKB(lim *ini.Section) float64 {
+func faceSearchKB(lim *ini.Section, v *values) float64 {
 	if !lim.HasKey("max_facesearch_kb") && lim.HasKey("max_meta_kb") {
-		return lim.Key("max_meta_kb").MustFloat64(256)
+		return v.float(lim, "max_meta_kb", 256)
 	}
-	return lim.Key("max_facesearch_kb").MustFloat64(256)
+	return v.float(lim, "max_facesearch_kb", 256)
+}
+
+// values читает числа и флаги из ini и запоминает первую ошибку разбора. Отсутствующий или пустой ключ
+// даёт значение по умолчанию, а опечатка ("port = 80o0") - ошибку: молча взятое значение по умолчанию
+// хуже отказа стартовать.
+type values struct{ err error }
+
+func (v *values) raw(s *ini.Section, key string) (string, bool) {
+	if !s.HasKey(key) {
+		return "", false
+	}
+	txt := strings.TrimSpace(s.Key(key).String())
+	return txt, txt != ""
+}
+
+func (v *values) fail(s *ini.Section, key, txt, want string) {
+	if v.err == nil {
+		v.err = fmt.Errorf("[%s] %s = %q: ожидается %s", s.Name(), key, txt, want)
+	}
+}
+
+func (v *values) int(s *ini.Section, key string, def int) int {
+	txt, ok := v.raw(s, key)
+	if !ok {
+		return def
+	}
+	n, err := strconv.Atoi(txt)
+	if err != nil {
+		v.fail(s, key, txt, "целое число")
+		return def
+	}
+	return n
+}
+
+func (v *values) float(s *ini.Section, key string, def float64) float64 {
+	txt, ok := v.raw(s, key)
+	if !ok {
+		return def
+	}
+	x, err := strconv.ParseFloat(txt, 64)
+	if err != nil || math.IsNaN(x) || math.IsInf(x, 0) {
+		v.fail(s, key, txt, "число")
+		return def
+	}
+	return x
+}
+
+func (v *values) bool(s *ini.Section, key string, def bool) bool {
+	txt, ok := v.raw(s, key)
+	if !ok {
+		return def
+	}
+	b, err := s.Key(key).Bool()
+	if err != nil {
+		v.fail(s, key, txt, "true или false")
+		return def
+	}
+	return b
 }

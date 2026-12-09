@@ -33,6 +33,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -79,6 +80,9 @@ type Server struct {
 	// dupSlot - поиск дублей (GROUP BY по всей таблице) идёт не больше одного за раз, не дольше dupTimeout.
 	dupSlot    chan struct{}
 	dupTimeout time.Duration
+	// pingNow - проверка БД для /health, идущая прямо сейчас (nil - не идёт); под pingMu.
+	pingMu  sync.Mutex
+	pingNow *pingCall
 }
 
 func New(opt Options, files *filestore.Store, meta metastore.Store, log *slog.Logger) *Server {
@@ -247,7 +251,7 @@ func (s *Server) getGroup(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	recs, err := s.meta.ListGroup(r.Context(), group)
+	recs, err := s.meta.ListGroup(r.Context(), group, withFace)
 	if err != nil {
 		s.internalError(w, r, "чтение группы", err)
 		return
@@ -369,10 +373,37 @@ func (s *Server) lookup(w http.ResponseWriter, r *http.Request) (*metastore.Reco
 	return rec, true
 }
 
+// pingCall - идущая проверка БД и её итог (err читают после закрытия done).
+type pingCall struct {
+	done chan struct{}
+	err  error
+}
+
+// ping проверяет БД для /health. Метод открыт без токена, поэтому одновременные запросы не идут в БД
+// каждый сам: они ждут итог одной общей проверки и занимают не больше одного соединения пула.
+func (s *Server) ping() error {
+	s.pingMu.Lock()
+	call := s.pingNow
+	if call == nil {
+		call = &pingCall{done: make(chan struct{})}
+		s.pingNow = call
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			call.err = s.meta.Ping(ctx)
+			cancel()
+			s.pingMu.Lock()
+			s.pingNow = nil
+			s.pingMu.Unlock()
+			close(call.done)
+		}()
+	}
+	s.pingMu.Unlock()
+	<-call.done
+	return call.err
+}
+
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-	defer cancel()
-	if err := s.meta.Ping(ctx); err != nil {
+	if err := s.ping(); err != nil {
 		s.log.Warn("health: БД недоступна", "err", err)
 		w.Header().Set("Retry-After", retryAfterSec)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "db unavailable"})
@@ -389,7 +420,14 @@ const unavailableDetail = "база данных временно недосту
 
 func (s *Server) internalError(w http.ResponseWriter, r *http.Request, what string, err error) {
 	if r.Context().Err() != nil {
-		return // клиент ушёл, отвечать некому
+		// Клиент ушёл, отвечать некому. Отмена запроса - его обычное следствие, а настоящая ошибка
+		// (не записалась картинка, отказала БД) должна остаться в журнале.
+		if errors.Is(err, context.Canceled) {
+			s.log.Info(what+": клиент отключился", "method", r.Method, "path", r.URL.Path)
+		} else {
+			s.log.Error(what+" (клиент отключился)", "method", r.Method, "path", r.URL.Path, "err", err)
+		}
+		return
 	}
 	if errors.Is(err, metastore.ErrUnavailable) {
 		s.log.Warn(what+": БД недоступна", "method", r.Method, "path", r.URL.Path, "err", err)

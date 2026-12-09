@@ -60,6 +60,12 @@ func TestLoadErrors(t *testing.T) {
 	for _, c := range []struct{ ini, want string }{
 		{"[server]\napi_token = short\n[database]\ndbname=x", "api_token"},
 		{"[server]\napi_token = 0123456789abcdef\n", "dbname"},
+		// опечатки в числах и флагах - ошибка, а не значение по умолчанию
+		{"[server]\napi_token = 0123456789abcdef\nport = 80o0\n[database]\ndbname=x", "[server] port"},
+		{"[server]\napi_token = 0123456789abcdef\n[database]\ndbname=x\nport = 54e2", "[database] port"},
+		{"[server]\napi_token = 0123456789abcdef\n[database]\ndbname=x\nmigrate = да", "migrate"},
+		{"[server]\napi_token = 0123456789abcdef\n[database]\ndbname=x\n[limits]\nmax_upload_mb = 2O", "max_upload_mb"},
+		{"[server]\napi_token = 0123456789abcdef\n[database]\ndbname=x\n[limits]\nmax_meta_kb = x", "max_meta_kb"},
 	} {
 		if _, err := Load(write(t, c.ini)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("ожидалась ошибка про %s, получено %v", c.want, err)
@@ -87,5 +93,18 @@ func TestFaceSearchLimit(t *testing.T) {
 		if c.MaxFaceSearchBytes != want {
 			t.Fatalf("%q: %d, ожидалось %d", limits, c.MaxFaceSearchBytes, want)
 		}
+	}
+}
+
+// Пустое значение числового ключа - значение по умолчанию; пароль на "\" не склеивается со следующей строкой.
+func TestEmptyNumbersAndBackslash(t *testing.T) {
+	c, err := Load(write(t, "[server]\napi_token = 0123456789abcdef\nport =\n"+
+		"[database]\ndbname = x\nuser = u\npassword = abc\\\nmax_conns = 7\n[limits]\nmax_upload_mb =\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Addr != "127.0.0.1:8000" || c.DBMaxConns != 7 || c.MaxUploadBytes != 20<<20 ||
+		!strings.Contains(c.DatabaseURL, "u:abc%5C@") {
+		t.Fatalf("%+v", c)
 	}
 }

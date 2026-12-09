@@ -63,7 +63,7 @@ func dedupe(ctx context.Context, db metastore.Store, files *filestore.Store, app
 
 	var deleted, failed, noFile, left int
 	for _, d := range dups {
-		for _, ref := range d.Drop {
+		for i, ref := range d.Drop {
 			if ctx.Err() != nil {
 				left++
 				continue
@@ -71,8 +71,17 @@ func dedupe(ctx context.Context, db metastore.Store, files *filestore.Store, app
 			file, err := db.DeleteDuplicate(ctx, ref.ID)
 			switch {
 			case errors.Is(err, metastore.ErrNotFound):
-				// строки уже нет (повторный запуск после прерванного): убираем файл-сироту, если он остался
-				if err := files.Remove(ref.ID); err != nil {
+				// строки уже нет (повторный запуск после прерванного): убираем файл-сироту, если он остался.
+				// Путь - из photos.file (фото старой раскладки лежит не там, где его ищет Remove по id).
+				var err error
+				if i < len(d.DropFiles) && d.DropFiles[i] != "" {
+					if err = files.RemoveRel(d.DropFiles[i]); errors.Is(err, fs.ErrNotExist) {
+						err = nil
+					}
+				} else {
+					err = files.Remove(ref.ID)
+				}
+				if err != nil {
 					fmt.Fprintf(out, "уже удалён   %s, но файл не удалился: %v\n", ref.ID, err)
 					failed++
 				} else {

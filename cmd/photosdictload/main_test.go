@@ -349,6 +349,15 @@ func TestStopsWhenServerDown(t *testing.T) {
 		status string
 	}{
 		{"503", func() string { u, _ := flakyServer(t, 1<<30); return u }, "503"},
+		// 500 (например, на сервере заполнен диск) от файла не зависит: тоже повторы и остановка
+		{"500", func() string {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				http.Error(w, `{"detail":"внутренняя ошибка сервера"}`, http.StatusInternalServerError)
+			}))
+			t.Cleanup(ts.Close)
+			return ts.URL
+		}, "500"},
 		{"сервер не запущен", func() string {
 			ts := httptest.NewServer(http.NotFoundHandler())
 			ts.Close()
@@ -365,7 +374,7 @@ func TestStopsWhenServerDown(t *testing.T) {
 				t.Fatal(err)
 			}
 			if s.ok != 0 || s.failed != 1 || s.byStatus[c.status] != 1 || s.stopped == "" ||
-				!strings.Contains(out.String(), "остановлено: сервер недоступен") {
+				!strings.Contains(out.String(), "остановлено: сервер не принимает загрузки") {
 				t.Fatalf("%+v\n%s", s, out.String())
 			}
 			for id, pid := range photoIDs(t, db) {
@@ -449,4 +458,27 @@ func TestRealOutput(t *testing.T) {
 		}
 	}
 	t.Logf("фото с facesearch: %d из %d", withFace, len(jpgs))
+}
+
+// Неверный токен: загрузка останавливается на первом же ответе 401, а не перебирает весь словарь.
+func TestStopsOnBadToken(t *testing.T) {
+	url, _, storeDir := testServer(t)
+	dictPath, db := dictWithPhotos(t, 50)
+	cfg := config{db: dictPath, url: url, token: "wrong-token-0123456789", workers: 1, retryFor: time.Minute}
+	var out, errOut bytes.Buffer
+	s, err := run(context.Background(), cfg, &out, &errOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.ok != 0 || s.failed != 1 || s.byStatus["401"] != 1 || !strings.Contains(s.stopped, "токен") {
+		t.Fatalf("%+v\n%s\n%s", s, out.String(), errOut.String())
+	}
+	if n := countFiles(t, storeDir); n != 0 {
+		t.Fatalf("в хранилище %d картинок", n)
+	}
+	for id, pid := range photoIDs(t, db) {
+		if pid != "" {
+			t.Fatalf("строка %d: photo_id %q", id, pid)
+		}
+	}
 }

@@ -60,6 +60,9 @@ type Duplicate struct {
 	SHA256 string
 	Keep   PhotoRef
 	Drop   []PhotoRef
+	// DropFiles - пути к картинкам (photos.file) фото из Drop, в том же порядке: по ним -dedupe убирает
+	// файл, если строка уже удалена прошлым прерванным запуском.
+	DropFiles []string
 }
 
 type Record struct {
@@ -93,8 +96,9 @@ type Store interface {
 	DeleteDuplicate(ctx context.Context, id uuid.UUID) (file string, err error)
 	Get(ctx context.Context, id uuid.UUID) (*Record, error)
 	// ListGroup возвращает все фото группы в порядке загрузки (по id: uuid7 растёт со временем).
-	// Для несуществующей группы список пуст.
-	ListGroup(ctx context.Context, group int64) ([]Record, error)
+	// Для несуществующей группы список пуст. FaceSearch заполняется только при withFaceSearch: JSON бывает
+	// большим (до max_facesearch_kb на фото), и без надобности его из БД не читают.
+	ListGroup(ctx context.Context, group int64, withFaceSearch bool) ([]Record, error)
 	Ping(ctx context.Context) error
 }
 
@@ -170,8 +174,10 @@ func (m *Memory) Duplicates(context.Context) ([]Duplicate, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	bySHA := map[string][]PhotoRef{}
+	fileOf := map[uuid.UUID]string{}
 	for _, r := range m.recs {
 		bySHA[r.SHA256] = append(bySHA[r.SHA256], PhotoRef{ID: r.ID, Group: r.Group})
+		fileOf[r.ID] = r.File
 	}
 	out := []Duplicate{}
 	for sha, refs := range bySHA {
@@ -179,7 +185,11 @@ func (m *Memory) Duplicates(context.Context) ([]Duplicate, error) {
 			continue
 		}
 		sortRefs(refs)
-		out = append(out, Duplicate{SHA256: sha, Keep: refs[0], Drop: refs[1:]})
+		d := Duplicate{SHA256: sha, Keep: refs[0], Drop: refs[1:]}
+		for _, ref := range d.Drop {
+			d.DropFiles = append(d.DropFiles, fileOf[ref.ID])
+		}
+		out = append(out, d)
 	}
 	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].Keep.ID[:], out[j].Keep.ID[:]) < 0 })
 	return out, nil
@@ -214,12 +224,15 @@ func (m *Memory) Get(_ context.Context, id uuid.UUID) (*Record, error) {
 	return &r, nil
 }
 
-func (m *Memory) ListGroup(_ context.Context, group int64) ([]Record, error) {
+func (m *Memory) ListGroup(_ context.Context, group int64, withFaceSearch bool) ([]Record, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []Record
 	for _, r := range m.recs {
 		if r.Group == group {
+			if !withFaceSearch {
+				r.FaceSearch = nil
+			}
 			out = append(out, r)
 		}
 	}

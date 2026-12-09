@@ -256,7 +256,7 @@ func (p *Postgres) Duplicates(ctx context.Context) ([]Duplicate, error) {
 
 func (p *Postgres) duplicates(ctx context.Context) ([]Duplicate, error) {
 	rows, err := p.pool.Query(ctx, `
-		SELECT sha256, id, "group" FROM photos
+		SELECT sha256, id, "group", file FROM photos
 		WHERE sha256 IN (SELECT sha256 FROM photos GROUP BY sha256 HAVING count(*) > 1)
 		ORDER BY sha256, id`)
 	if err != nil {
@@ -266,14 +266,15 @@ func (p *Postgres) duplicates(ctx context.Context) ([]Duplicate, error) {
 	out := []Duplicate{}
 	for rows.Next() {
 		var (
-			sha string
-			ref PhotoRef
+			sha, file string
+			ref       PhotoRef
 		)
-		if err := rows.Scan(&sha, &ref.ID, &ref.Group); err != nil {
+		if err := rows.Scan(&sha, &ref.ID, &ref.Group, &file); err != nil {
 			return nil, err
 		}
 		if n := len(out); n > 0 && out[n-1].SHA256 == sha {
 			out[n-1].Drop = append(out[n-1].Drop, ref)
+			out[n-1].DropFiles = append(out[n-1].DropFiles, file)
 		} else {
 			out = append(out, Duplicate{SHA256: sha, Keep: ref})
 		}
@@ -335,16 +336,21 @@ func (p *Postgres) Get(ctx context.Context, id uuid.UUID) (*Record, error) {
 }
 
 // ListGroup читает всю группу одним запросом по индексу photos_group_idx.
-func (p *Postgres) ListGroup(ctx context.Context, group int64) ([]Record, error) {
+// facesearch читается, только если он нужен: иначе БД не достаёт JSON из TOAST и не передаёт его.
+func (p *Postgres) ListGroup(ctx context.Context, group int64, withFaceSearch bool) ([]Record, error) {
 	ctx, cancel := p.withTimeout(ctx)
 	defer cancel()
-	out, err := p.listGroup(ctx, group)
+	out, err := p.listGroup(ctx, group, withFaceSearch)
 	return out, wrapErr(err)
 }
 
-func (p *Postgres) listGroup(ctx context.Context, group int64) ([]Record, error) {
+func (p *Postgres) listGroup(ctx context.Context, group int64, withFaceSearch bool) ([]Record, error) {
+	face := "NULL::jsonb"
+	if withFaceSearch {
+		face = "facesearch"
+	}
 	rows, err := p.pool.Query(ctx, `
-		SELECT id, file, facesearch, sha256, size_bytes, width, height, created_at
+		SELECT id, file, `+face+`, sha256, size_bytes, width, height, created_at
 		FROM photos WHERE "group" = $1 ORDER BY id`, group)
 	if err != nil {
 		return nil, err

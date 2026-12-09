@@ -80,15 +80,15 @@ func TestPostgres(t *testing.T) {
 		t.Fatalf("новая группа: %d (первая %d), ошибка %v", r3.Group, rec.Group, err)
 	}
 	// ListGroup: вся группа в порядке id, другие группы не примешиваются, у несуществующей список пуст
-	list, err := db.ListGroup(ctx, rec.Group)
+	list, err := db.ListGroup(ctx, rec.Group, true)
 	if err != nil || len(list) != 2 || list[0].ID != id || list[1].ID != same ||
 		list[0].Group != rec.Group || list[0].File != rec.File || string(list[1].FaceSearch) == "" {
 		t.Fatalf("ListGroup(%d): %v, %+v", rec.Group, err, list)
 	}
-	if list, err = db.ListGroup(ctx, r3.Group); err != nil || len(list) != 1 || list[0].ID != other {
+	if list, err = db.ListGroup(ctx, r3.Group, true); err != nil || len(list) != 1 || list[0].ID != other {
 		t.Fatalf("ListGroup(%d): %v, %+v", r3.Group, err, list)
 	}
-	if list, err = db.ListGroup(ctx, r3.Group+1000); err != nil || len(list) != 0 {
+	if list, err = db.ListGroup(ctx, r3.Group+1000, true); err != nil || len(list) != 0 {
 		t.Fatalf("ListGroup несуществующей группы: %v, %+v", err, list)
 	}
 
@@ -153,7 +153,7 @@ func TestPostgres(t *testing.T) {
 	if g, err := db.Get(ctx, noMeta.ID); err != nil || g.FaceSearch != nil {
 		t.Fatalf("Get без meta: %v, %+v", err, g)
 	}
-	if l, err := db.ListGroup(ctx, noMeta.Group); err != nil || len(l) != 1 || l[0].FaceSearch != nil {
+	if l, err := db.ListGroup(ctx, noMeta.Group, true); err != nil || len(l) != 1 || l[0].FaceSearch != nil {
 		t.Fatalf("ListGroup без meta: %v, %+v", err, l)
 	}
 
